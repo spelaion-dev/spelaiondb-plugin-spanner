@@ -32,6 +32,10 @@ use crate::tls::Tls;
 /// server is closing would be lost on the way.
 const REUSE_WITHIN: Duration = Duration::from_secs(3);
 
+/// How many of the tokens given are still taken out of what is shown: the one in use, and the
+/// ones a request that is still running may have been sent with (one comes every 50 minutes).
+const TOKENS_REMEMBERED: usize = 4;
+
 /// The most of one response that is read: a page of results, or an error.
 const MAX_BODY: usize = 256 * 1024 * 1024;
 
@@ -49,7 +53,7 @@ pub struct Endpoint {
     connect_timeout: Duration,
     /// `Bearer …` for the next request, when there is a token.
     authorization: RwLock<Option<String>>,
-    /// Every token this endpoint was given: none is ever shown.
+    /// The last tokens this endpoint was given: none is ever shown.
     secrets: Mutex<Vec<String>>,
 }
 
@@ -96,10 +100,12 @@ impl Endpoint {
             return Err(DriverError::Other("the renewed token is empty".into()));
         }
         // Remembered before it is used, so nothing it causes can show it.
-        self.secrets
-            .lock()
-            .expect("lock poisoned")
-            .push(token.expose().to_string());
+        {
+            let mut secrets = self.secrets.lock().expect("lock poisoned");
+            secrets.push(token.expose().to_string());
+            let forgotten = secrets.len().saturating_sub(TOKENS_REMEMBERED);
+            secrets.drain(..forgotten);
+        }
         *self.authorization.write().expect("lock poisoned") =
             Some(format!("Bearer {}", token.expose()));
         Ok(())

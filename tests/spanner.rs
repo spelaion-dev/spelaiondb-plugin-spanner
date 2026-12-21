@@ -488,6 +488,30 @@ fn keys() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testing/keys")
 }
 
+/// Refused before anything is sent: no server is needed.
+#[tokio::test]
+async fn a_token_is_refused_unless_tls_verifies_the_server() {
+    for mode in [
+        TlsMode::Disable,
+        TlsMode::Prefer,
+        TlsMode::Require,
+        TlsMode::VerifyCa,
+    ] {
+        let refused = SpannerDriver
+            .connect(&ConnectParams {
+                tls: mode,
+                password: Some(Secret::new("ya29.not-a-real-token-42")),
+                ..params("127.0.0.1", 1)
+            })
+            .await
+            .err()
+            .expect("refused");
+        let text = refused.to_string();
+        assert!(text.contains("verify-full"), "{mode:?}: {text}");
+        assert!(!text.contains("ya29"), "{mode:?}: {text}");
+    }
+}
+
 /// TLS to 127.0.0.1, the address a tunnel gives, with the certificate checked against the
 /// connection's host name; the token travels only in the header and never shows in an error.
 #[tokio::test]
@@ -516,7 +540,11 @@ async fn tls_is_verified_against_the_host_name_and_the_token_is_never_shown() {
     let (_, rows) = query(conn.as_ref(), "SELECT 'renewed'").await;
     assert_eq!(rows[0][0].to_string(), "renewed");
     match run(conn.as_ref(), "SELECT * FROM not_there").await {
-        Err(e) => assert!(!e.to_string().contains("ya29.not-a-real-token-42")),
+        Err(e) => {
+            let text = e.to_string();
+            assert!(!text.contains("ya29.not-a-real-token-42"), "{text}");
+            assert!(!text.contains("ya29.the-renewed-token-43"), "{text}");
+        }
         Ok(_) => panic!("a missing table was read"),
     }
     let refused = SpannerDriver
