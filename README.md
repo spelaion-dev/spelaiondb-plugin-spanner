@@ -8,12 +8,11 @@ SpelaionDB's engines are programs it starts and talks to over their standard inp
 SpelaionDB pins by hash the exact release it was tested with (its ADR-042, ADR-055).
 
 - **Protocol:** [SpelaionDB's plugin protocol](https://github.com/spelaion-dev/spelaiondb/blob/dev/docs/plugin-protocol.md),
-  version 1.1. Experimental until SpelaionDB 1.0.
+  version 1.5. Experimental until SpelaionDB 1.0.
 - **Engine:** `spanner`, over Spanner's REST API (GoogleSQL dialect), with `hyper` and rustls.
   The connection's database is `projects/<project>/instances/<instance>/databases/<database>`
   (or `<project>/<instance>/<database>`). On Google the password is an OAuth access token
-  (for example a `cmd:` secret running `gcloud auth print-access-token`); the emulator takes
-  none.
+  SpelaionDB gives and renews (`renew_password`); the emulator takes none.
   - Statements:
     - a query is a single-use read;
     - a data change outside a transaction runs in a read-write transaction of its own;

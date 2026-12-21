@@ -8,11 +8,11 @@
 //!
 //! The password is an OAuth access token: it travels in `Authorization` (`Bearer`), never in
 //! an address, and is taken out of anything shown. Without one (the emulator), no header is
-//! sent.
+//! sent. SpelaionDB sends a new token (`renew_password`) before the one it gave expires.
 
 use std::net::SocketAddr;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
@@ -47,9 +47,10 @@ pub struct Endpoint {
     /// `prefer` once decided: 0 not yet, 1 TLS, 2 plain.
     preferred: AtomicU8,
     connect_timeout: Duration,
-    /// `Bearer …`, when there is a token.
-    authorization: Option<String>,
-    password: Option<Secret>,
+    /// `Bearer …` for the next request, when there is a token.
+    authorization: RwLock<Option<String>>,
+    /// Every token this endpoint was given: none is ever shown.
+    secrets: Mutex<Vec<String>>,
 }
 
 /// One response: its status, its headers (names in lower case) and its whole body.
@@ -68,10 +69,10 @@ impl Endpoint {
         connect_timeout: Duration,
         password: Option<Secret>,
     ) -> Self {
-        let authorization = password
-            .as_ref()
-            .filter(|p| !p.expose().is_empty())
-            .map(|p| format!("Bearer {}", p.expose()));
+        let token = password
+            .map(|p| p.expose().to_string())
+            .filter(|p| !p.is_empty());
+        let authorization = token.as_ref().map(|token| format!("Bearer {token}"));
         Self {
             host,
             port,
@@ -79,19 +80,38 @@ impl Endpoint {
             tls,
             preferred: AtomicU8::new(0),
             connect_timeout,
-            authorization,
-            password,
+            authorization: RwLock::new(authorization),
+            secrets: Mutex::new(token.into_iter().collect()),
         }
     }
 
-    /// The token out of anything shown.
-    pub fn scrub(&self, text: &str) -> String {
-        match &self.password {
-            Some(password) if !password.expose().is_empty() => {
-                text.replace(password.expose(), "***")
-            }
-            _ => text.to_string(),
+    /// A new token for every request started from now on (SpelaionDB's ADR-095, point 4).
+    pub fn renew(&self, token: &Secret) -> Result<()> {
+        if self.authorization.read().expect("lock poisoned").is_none() {
+            return Err(DriverError::Other(
+                "this connection has no access token: there is nothing to renew".into(),
+            ));
         }
+        if token.expose().is_empty() {
+            return Err(DriverError::Other("the renewed token is empty".into()));
+        }
+        // Remembered before it is used, so nothing it causes can show it.
+        self.secrets
+            .lock()
+            .expect("lock poisoned")
+            .push(token.expose().to_string());
+        *self.authorization.write().expect("lock poisoned") =
+            Some(format!("Bearer {}", token.expose()));
+        Ok(())
+    }
+
+    /// Every token out of anything shown.
+    pub fn scrub(&self, text: &str) -> String {
+        let mut text = text.to_string();
+        for secret in self.secrets.lock().expect("lock poisoned").iter() {
+            text = text.replace(secret.as_str(), "***");
+        }
+        text
     }
 
     async fn tcp(&self) -> Result<TcpStream> {
@@ -186,8 +206,8 @@ impl Endpoint {
         for (name, value) in headers {
             builder = builder.header(name.as_str(), value.as_str());
         }
-        if let Some(authorization) = &self.authorization {
-            builder = builder.header(hyper::header::AUTHORIZATION, authorization.as_str());
+        if let Some(authorization) = self.authorization.read().expect("lock poisoned").as_deref() {
+            builder = builder.header(hyper::header::AUTHORIZATION, authorization);
         }
         if body.is_some() {
             builder = builder.header(hyper::header::CONTENT_TYPE, "application/json");

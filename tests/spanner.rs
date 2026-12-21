@@ -509,6 +509,12 @@ async fn tls_is_verified_against_the_host_name_and_the_token_is_never_shown() {
         .expect("verify-full against the name");
     let (_, rows) = query(conn.as_ref(), "SELECT 'over tls'").await;
     assert_eq!(rows[0][0].to_string(), "over tls");
+    // A renewed token is used from then on, and is never shown either.
+    conn.renew_password(Secret::new("ya29.the-renewed-token-43"))
+        .await
+        .expect("renews");
+    let (_, rows) = query(conn.as_ref(), "SELECT 'renewed'").await;
+    assert_eq!(rows[0][0].to_string(), "renewed");
     match run(conn.as_ref(), "SELECT * FROM not_there").await {
         Err(e) => assert!(!e.to_string().contains("ya29.not-a-real-token-42")),
         Ok(_) => panic!("a missing table was read"),
