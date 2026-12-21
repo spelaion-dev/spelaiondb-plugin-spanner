@@ -106,16 +106,19 @@ impl Driver for SpannerDriver {
                     .into(),
             )
         })?;
-        // The emulator, over plain HTTP, gets no credential: a token never crosses the network
-        // unencrypted.
-        if params.tls == TlsMode::Disable
+        // A token only goes to a server whose certificate and name are checked: `prefer` falls
+        // back to plain HTTP, and it, `require` and `verify-ca` would hand the token to whoever
+        // answers (SpelaionDB's ADR-095). The emulator takes none.
+        if params.tls != TlsMode::VerifyFull
             && params
                 .password
                 .as_ref()
                 .is_some_and(|p| !p.expose().is_empty())
         {
             return Err(DriverError::Connection(
-                "the Spanner emulator takes no access token: none is sent over plain HTTP".into(),
+                "an access token is only sent over TLS that verifies the server (verify-full); \
+                 the Spanner emulator takes none"
+                    .into(),
             ));
         }
         let tls = tls::configure(params.tls, params.ca_certificate.as_deref(), identity)?;
