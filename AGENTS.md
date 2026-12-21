@@ -15,7 +15,8 @@ says only what is different in this repository.
     local end of SpelaionDB's tunnel or proxy), never through a system proxy, with TLS verified
     against `host` (`tls.rs`, libpq's modes, as in the other plugins). The password is an OAuth
     access token, sent as `Authorization: Bearer`, never in an address, and taken out of every
-    error. Without one (the emulator) no header is sent.
+    error; SpelaionDB renews it with `renew_password` (its ADR-095). Without one (the
+    emulator, plain HTTP) no header is sent, and a token over plain HTTP is refused.
   - `lib.rs`: the database's name is checked (`database_path`) and every name the server gives
     (a session, an operation) is checked to stay under it (`checked_name`) before it reaches a
     path. A connection is one Spanner session; its requests go one at a time through an actor.

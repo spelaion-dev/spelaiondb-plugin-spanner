@@ -37,7 +37,7 @@ use serde_json::{Value as Json, json};
 use spelaion_driver_api::{
     CancelHandle, Capabilities, ConnectParams, Connection, Driver, DriverError, EventStream,
     ExecEvent, ExecOptions, KeepAlive, ObjectInfo, ReferencingKey, Result, ResultSchema,
-    SchemaColumn, SchemaInfo, TableInfo, TransactionState,
+    SchemaColumn, SchemaInfo, Secret, TableInfo, TlsMode, TransactionState,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -106,6 +106,18 @@ impl Driver for SpannerDriver {
                     .into(),
             )
         })?;
+        // The emulator, over plain HTTP, gets no credential: a token never crosses the network
+        // unencrypted.
+        if params.tls == TlsMode::Disable
+            && params
+                .password
+                .as_ref()
+                .is_some_and(|p| !p.expose().is_empty())
+        {
+            return Err(DriverError::Connection(
+                "the Spanner emulator takes no access token: none is sent over plain HTTP".into(),
+            ));
+        }
         let tls = tls::configure(params.tls, params.ca_certificate.as_deref(), identity)?;
         let endpoint = Arc::new(Endpoint::new(
             params.host.clone(),
@@ -115,7 +127,7 @@ impl Driver for SpannerDriver {
             params.connect_timeout(),
             params.password.clone(),
         ));
-        let mut client = Client::new(endpoint);
+        let mut client = Client::new(endpoint.clone());
         let created = tokio::time::timeout(
             params.connect_timeout(),
             call(
@@ -157,6 +169,7 @@ impl Driver for SpannerDriver {
             closed.clone(),
         ));
         Ok(Box::new(SpannerConnection {
+            endpoint,
             capabilities: Capabilities {
                 transactions: true,
                 cancel: false,
@@ -165,6 +178,7 @@ impl Driver for SpannerDriver {
                 schemas: true,
                 insert_rows: false,
                 bound_params: false,
+                insert_bytes: false,
             },
             requests,
             closed,
@@ -803,6 +817,7 @@ impl CancelHandle for NoCancel {
 }
 
 struct SpannerConnection {
+    endpoint: Arc<Endpoint>,
     capabilities: Capabilities,
     requests: mpsc::Sender<Request>,
     closed: Arc<AtomicBool>,
@@ -891,6 +906,11 @@ impl Connection for SpannerConnection {
 
     async fn server_version(&self) -> Result<String> {
         Ok("Cloud Spanner (GoogleSQL)".into())
+    }
+
+    /// A new token for every request started from now on; one that is running keeps its own.
+    async fn renew_password(&self, password: Secret) -> Result<()> {
+        self.endpoint.renew(&password)
     }
 
     async fn keep_alive(&self) -> Result<KeepAlive> {
